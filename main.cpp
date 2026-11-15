@@ -1,81 +1,97 @@
-#include <fcntl.h>
-#include <sys/file.h>
-#include <unistd.h>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
+#include <openssl/sha.h>
+#include <filesystem>
 #include <iostream>
+#include <unordered_map>
+#include <vector>
 #include <string>
-
-const char* const dir = "/data";
-const char* const lock_path = "/data/.lock";
+#include <fstream>
 
 
-int get_file(char* name, int& file_number) {
-    for (file_number = 1; file_number <= 999; ++file_number) {
-        char path[64];
-        std::snprintf(path, sizeof(path), "%s/file_%03d", dir, file_number);
-        const int file = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
 
-        if (file >= 0) {
-            std::strcpy(name, path);
-            return file;
-        }
+using namespace std;
+namespace fs = filesystem;
+
+string sha(fs::path fpath) {
+    ifstream file(fpath, ios::binary);
+    if (!file) {
+        cerr << "File could not be opened: " << fpath << endl;
+        return "";
     }
 
-    return -1;
+    SHA_CTX sha_ctx;
+    SHA1_Init(&sha_ctx);
+
+    char buffer[8192];
+    while (file.read(buffer, sizeof(buffer))) {
+        SHA1_Update(&sha_ctx, buffer, file.gcount());
+    }
+
+    if (file.gcount() > 0) {
+        SHA1_Update(&sha_ctx, buffer, file.gcount());
+    }
+
+    unsigned char hash[SHA_DIGEST_LENGTH];
+    SHA1_Final(hash, &sha_ctx);
+
+    return string(reinterpret_cast<const char*>(hash), SHA_DIGEST_LENGTH);
 }
 
-int main() {
-    const char* container_id = std::getenv("CONTAINER_ID");
-    int f_num;
-    char f_name[64];
-    int created_number = 1;
-    const int lock_file = open(lock_path, O_RDWR | O_CREAT, 0644);
-    if (lock_file < 0) {
-        std::cerr << container_id << ": cant open " << lock_path << std::endl;
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        cerr << "The path is not specified." << endl;
         return 1;
     }
 
-    while (true) {
-        if (flock(lock_file, LOCK_EX) != 0) {
-            std::cerr << container_id << ": cant lock " << lock_path << std::endl;
-            close(lock_file);
-            return 1;
+    fs::path p(argv[1]);
+    if (!fs::is_directory(p)) {
+        cerr << "No such directory" << endl;
+        return 1;
+    }
+
+    unordered_map<string, vector<fs::path>> data;
+
+    for (const fs::directory_entry& entry : fs::recursive_directory_iterator(p)) {
+        if (!entry.is_regular_file()) continue;
+        string hash = sha(entry.path());
+        if (hash.empty()) {
+            cerr << "Empty hash: " << entry << endl;
+            continue;
         }
 
-        const int file = get_file(f_name, f_num);
+        data[hash].push_back(entry.path());
+    }
 
-        if (file < 0) {
-            std::cerr << container_id << ": cant create file" << std::endl;
-            flock(lock_file, LOCK_UN);
-            close(lock_file);
-            return 1;
+    for (const auto& spis : data) {
+        if (spis.second.size() <= 1) continue;
+        const auto& vec = spis.second;
+        fs::path orig = vec[0];
+        for (auto it = vec.begin() + 1;it != vec.end();it++) {
+            error_code err;
+            fs::path hl = *it;
+            hl += ".hardlink.tmp";
+            while (fs::exists(hl)) hl += '_';
+            fs::create_hard_link(orig, hl, err);
+
+            if (err) {
+                cerr << "Error when creating a hard link: " << (*it)
+                    << " -> " << orig << " as " << hl
+                    << ": " << err.message() << " (code " << err.value() << ")" << endl;
+                continue;
+            }
+
+            fs::remove(*it, err);
+            if (err) {
+                cerr << "error when deleting file: " << (*it) << endl;
+                fs::remove(hl);
+                continue;
+            }
+
+            fs::rename(hl, (*it), err);
+            if (err) {
+                cerr << "error when deleting file: " << (*it) << endl;
+                fs::remove(hl);
+                continue;
+            }
         }
-
-        dprintf(file, "container id: %s\nfile number: %d\n", container_id, created_number++);
-        close(file);
-
-        if (flock(lock_file, LOCK_UN) != 0) {
-            std::cerr << container_id << ": cant unlock " << lock_path << std::endl;
-            close(lock_file);
-            return 1;
-        }
-
-        sleep(1);
-
-        if (flock(lock_file, LOCK_EX) != 0) {
-            std::cerr << container_id << ": cant lock " << lock_path << std::endl;
-            close(lock_file);
-            return 1;
-        }
-
-        std::remove(f_name);
-        if (flock(lock_file, LOCK_UN) != 0) {
-            std::cerr << container_id << ": cant unlock " << lock_path << std::endl;
-            close(lock_file);
-            return 1;
-        }
-
     }
 }
