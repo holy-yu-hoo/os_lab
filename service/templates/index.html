@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru">
+
+<head>
+  <meta charset="utf-8">
+  <title>Голосование</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      max-width: 480px;
+      margin: 40px auto
+    }
+
+    button {
+      font-size: 1.5em;
+      margin: 5px;
+      padding: 7px 15px
+    }
+
+    small {
+      color: #333
+    }
+  </style>
+</head>
+
+<body>
+  <h2>Любимый фрукт?</h2>
+  <div id="buttons"></div>
+  <pre id="out">подключение...</pre>
+  <small>Контейнер: <b>{{ cont_inst }}</b><br>
+    WebSocket: <b id="ws-inst">-</b></small>
+  <script>
+    const options = ["apple", "pear", "banana"];
+    const ws = new WebSocket(`ws://${location.host}/ws/`);
+    const out = document.getElementById("out");
+    options.forEach(o => {
+      const b = document.createElement("button");
+      b.textContent = o;
+      b.onclick = () => ws.send(JSON.stringify({ vote: o }));
+      document.getElementById("buttons").appendChild(b);
+    });
+    ws.onmessage = e => {
+      const d = JSON.parse(e.data);
+      out.textContent = options.map(o => `${o}: ${d.counts[o]}`).join("\n");
+      document.getElementById("ws-inst").textContent = d.inst;
+    };
+    ws.onclose = () => out.textContent += "\n(соединение закрыто)";
+  </script>
+</body>
+
+</html>
