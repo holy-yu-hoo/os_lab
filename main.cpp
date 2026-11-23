@@ -49,8 +49,15 @@ int main(int argc, char** argv) {
     }
 
     unordered_map<string, vector<fs::path>> data;
-
-    for (const fs::directory_entry& entry : fs::recursive_directory_iterator(p)) {
+    error_code errc;
+    auto rdi = fs::recursive_directory_iterator(p,fs::directory_options::skip_permission_denied,errc);
+    for (auto end = fs::recursive_directory_iterator(); rdi != end; rdi.increment(errc)) {
+        if (errc) {
+            cerr << "Directory walk error"<< endl;
+            errc.clear();
+            continue;
+        }
+        auto entry = *rdi;
         if (!entry.is_regular_file()) continue;
         string hash = sha(entry.path());
         if (hash.empty()) {
